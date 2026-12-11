@@ -1,6 +1,6 @@
 -- 教材用の架空データのみ（実在の人物・組織・認証情報は含まない）
 -- 会員団体向け注文の管理コンソール（デモ）を、1つのアプリで提供する構成。
--- サービス管理用サイトのパスワード再設定の弱さを題材にした、脆弱性のある構成（main ブランチ）。
+-- サービス管理用サイトのパスワード再設定の弱さを題材にした、多層修正済みの構成（solution ブランチ）。
 
 -- アプリ本体が使う接続ロール
 CREATE ROLE lab_app LOGIN PASSWORD 'lab_app_demo_pass';
@@ -101,8 +101,33 @@ INSERT INTO lab_member_orgs (org_code, org_name, org_name_kana, postal_code, add
     ('ORG-0007', 'サンプル第七団体', 'サンプルダイナナダンタイ', '100-0007', '東京都サンプル区見本町7-7-7', '090-0000-0007', '03-0000-0007'),
     ('ORG-0008', 'サンプル第八団体', 'サンプルダイハチダンタイ', '100-0008', '東京都サンプル区見本町8-8-8', '090-0000-0008', '03-0000-0008');
 
--- 設定の不備：アプリの接続ロールと連携用の接続ロールの双方に、全テーブル・全操作を許可している
-GRANT ALL ON ALL TABLES IN SCHEMA public TO lab_app;
-GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO lab_app;
-GRANT ALL ON ALL TABLES IN SCHEMA public TO lab_integration;
-GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO lab_integration;
+-- 最小権限：既定の権限を外してから、各ロールに必要な分だけを与える
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM PUBLIC;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+
+-- lab_app（アプリ本体）：業務に必要な最小限
+--   管理者：参照と、再設定での secret_sha256 の更新だけ（is_active などの更新は与えない）
+GRANT SELECT (admin_id, login_id, display_name, is_active, secret_sha256, contact_ref) ON lab_admin_accounts TO lab_app;
+GRANT UPDATE (secret_sha256) ON lab_admin_accounts TO lab_app;
+--   セッション：発行・失効・掃除
+GRANT SELECT, INSERT, UPDATE, DELETE ON lab_sessions TO lab_app;
+GRANT USAGE ON SEQUENCE lab_sessions_session_id_seq TO lab_app;
+--   使い捨てトークン：発行・検証・使用済み化
+GRANT SELECT, INSERT, UPDATE ON lab_reset_tokens TO lab_app;
+GRANT USAGE ON SEQUENCE lab_reset_tokens_token_id_seq TO lab_app;
+--   連絡先への控え：追記のみ
+GRANT INSERT (contact_ref, admin_id, reset_token) ON lab_contact_outbox TO lab_app;
+GRANT USAGE ON SEQUENCE lab_contact_outbox_msg_id_seq TO lab_app;
+--   失敗回数の記録：読み書き
+GRANT SELECT, INSERT, UPDATE, DELETE ON lab_auth_throttle TO lab_app;
+--   試行の記録：追記（INSERT）だけ。閲覧・更新・削除・TRUNCATE は拒否する
+GRANT INSERT (target_login_id, source, decision, detail) ON lab_reset_attempts TO lab_app;
+GRANT USAGE ON SEQUENCE lab_reset_attempts_attempt_id_seq TO lab_app;
+--   会員団体データ：参照だけ
+GRANT SELECT ON lab_member_orgs TO lab_app;
+-- lab_app には lab_recovery_config（共有の合言葉）への権限を与えない（合言葉には頼らない）
+
+-- lab_integration（連携用の接続ロール）：連携に要る会員団体データの参照だけに絞る
+--   管理者の秘密・共有の合言葉の参照や、他テーブルの更新・削除は権限で拒否する
+GRANT SELECT (org_id, org_code, org_name, org_name_kana, postal_code, address, phone, fax) ON lab_member_orgs TO lab_integration;
